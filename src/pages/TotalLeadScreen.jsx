@@ -72,6 +72,15 @@ const EMPTY_FILTERS = {
   siteVisitFromDate: null,
   siteVisitToDate: null,
   lead_source: null,
+  no_remark: false,
+};
+
+// Status badge config (Prospect added)
+const STATUS_META = {
+  '1': { text: 'Active', color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' },
+  '2': { text: 'Inactive', color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+  '5': { text: 'Booking Done', color: '#9aa5b4', bg: '#6b778522', border: '#6b778560' },
+  '6': { text: 'Prospect', color: COLORS.gold, bg: '#f4c54222', border: '#f4c54260' },
 };
 
 /* ================= CALL ================= */
@@ -496,12 +505,8 @@ const SiteCard = ({ data, navigation }) => {
   const isTodayCard = isCallbackToday(data?.propertyfeedbacks);
   const cardBorderColor = isTodayCard ? '#30bb7896' : 'rgba(255,255,255,0.2)';
 
-  const statusMeta =
-    data?.active === '1'
-      ? { text: 'Active', color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' }
-      : data?.active === '5'
-        ? { text: 'Booking Done', color: '#9aa5b4', bg: '#6b778522', border: '#6b778560' }
-        : { text: 'Inactive', color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' };
+  const statusMeta = STATUS_META[String(data?.active)] || STATUS_META['2'];
+  const isBookingDone = String(data?.active) === '5';
 
   const siteVisit =
     data?.propertyfeedbacks?.map(x => x?.site_visit_date).filter(Boolean).join(', ') || 'N/A';
@@ -532,7 +537,7 @@ const SiteCard = ({ data, navigation }) => {
       rmName: rm ? `${rm.usr_fname} ${rm.usr_lname}` : '',
     });
   };
-const isBookingDone = data?.active === '5';
+
   return (
     <View
       style={[
@@ -559,13 +564,14 @@ const isBookingDone = data?.active === '5';
           </View>
 
           <View style={styles.iconRow}>
-            <TouchableOpacity
-              onPress={() => navigation.navigate('MeetingsEdit', { id: data?.id })}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-            >
-               {!isBookingDone && (
-              <Icon name="edit" size={17} color={COLORS.accent} />)}
-            </TouchableOpacity>
+            {!isBookingDone && (
+              <TouchableOpacity
+                onPress={() => navigation.navigate('MeetingsEdit', { id: data?.id })}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              >
+                <Icon name="edit" size={17} color={COLORS.accent} />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </View>
@@ -660,7 +666,7 @@ const isBookingDone = data?.active === '5';
             <Text style={styles.interactionBtnText}>View Interaction</Text>
           </TouchableOpacity>
 
-          {data?.active !== '5' && (
+          {!isBookingDone && (
             <TouchableOpacity
               style={styles.bookButton}
               onPress={openBookingForm}
@@ -1003,6 +1009,20 @@ const FilterBottomSheet = ({
               {...ddShared}
             />
 
+            {/* No Remarks checkbox */}
+            <TouchableOpacity
+              style={styles.checkboxRow}
+              activeOpacity={0.8}
+              onPress={() => onChange('no_remark', !filters.no_remark)}
+            >
+              <Icon
+                name={filters.no_remark ? 'check-box' : 'check-box-outline-blank'}
+                size={22}
+                color={filters.no_remark ? COLORS.accent : COLORS.mutedText}
+              />
+              <Text style={styles.checkboxLabel}>No Remarks</Text>
+            </TouchableOpacity>
+
             {/* Feedback section divider */}
             <View style={styles.sectionRow}>
               <Text style={styles.sectionTitle}>FeedBack</Text>
@@ -1203,6 +1223,7 @@ const TotalLeadScreen = () => {
           siteVisitFromDate: filters.siteVisitFromDate || undefined,
           siteVisitToDate: filters.siteVisitToDate || undefined,
           reference: filters.lead_source || undefined,
+          no_remark: filters.no_remark ? true : undefined,
         },
       });
       return res.data;
@@ -1314,6 +1335,7 @@ const TotalLeadScreen = () => {
     { label: 'Active', value: '1' },
     { label: 'Inactive', value: '2' },
     { label: 'Booking Done', value: '5' },
+    { label: 'Prospect', value: '6' },
   ];
 
   /* ================= HANDLERS ================= */
@@ -1868,6 +1890,16 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     paddingVertical: 0,
   },
+
+  // ── No Remarks checkbox ──
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 8,
+  },
+  checkboxLabel: { color: '#c3cbdb', fontSize: 13, fontWeight: '600' },
 
   buttonRow: {
     flexDirection: 'row',

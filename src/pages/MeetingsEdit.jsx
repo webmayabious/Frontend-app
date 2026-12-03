@@ -51,6 +51,7 @@ const LeadStatus = [
   { label: 'Active', value: '1' },
   { label: 'Inactive', value: '2' },
   { label: 'Booking Done', value: '5' },
+  { label: 'Prospect', value: '6' },
 ];
 
 /* ================= INLINE DROPDOWN ================= */
@@ -79,7 +80,6 @@ const DropdownField = ({ label, data, value, onChange, error, placeholder }) => 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const triggerRef = useRef(null);
   const justOpened = useRef(false);
-
   const options = data || [];
 
   // String() compare so "1" and 1 both match
