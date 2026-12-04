@@ -1448,12 +1448,13 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
                 <Text style={styles.checkboxLabel}>No Remarks</Text>
               </TouchableOpacity>
               {/* Feedback section divider */}
-              <View style={styles.sectionDividerRow}>
+
+               {/* <View style={styles.sectionDividerRow}>
                 <Text style={styles.sectionDividerText}>FeedBack</Text>
                 <View style={styles.sectionDividerLine} />
-              </View>
+              </View> */}
 
-              <DropdownField
+              {/* <DropdownField
                 label="Call Status"
                 data={callStatusOptions}
                 placeholder="Select Status"
@@ -1546,7 +1547,7 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
                   display="default"
                   onChange={(e, d) => onDateChange(e, d, 'siteVisitToDate')}
                 />
-              )}
+              )} */}
             </>
           );
         }}
