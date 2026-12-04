@@ -939,7 +939,7 @@ const ChangeRM = ({ setHideBottomNav }) => {
             toDate: filters.toDate || undefined,
             project: filters.project || undefined,
             location: filters.location || undefined,
-            active: filters.active || undefined,
+            status: filters.active || undefined,
             page: pageNum,
             limit: PAGE_SIZE,
           },
@@ -992,13 +992,26 @@ const ChangeRM = ({ setHideBottomNav }) => {
   });
 
   const Property = AllProperty?.map(item => ({ label: item.name, value: item.id }));
-
+  const { data: projectList = [] } = useQuery({
+    queryKey: ['project'],
+    queryFn: async () => {
+      const res = await api.get('/api/pm/getAllPropertyProjects');
+      return res.data.data || [];
+    },
+  });
+   const projectOptions =
+    projectList?.map(item => ({ label: item.project_name, value: item.id })) || [];
   const toggleSelect = id => {
     setSelected(prev =>
       prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id],
     );
   };
-
+  const LeadStatus = [
+    { label: 'Active', value: '1' },
+    { label: 'Inactive', value: '2' },
+  // { label: 'Booking Done', value: '5' },
+   // { label: 'Prospect', value: '6' },
+  ];
   const toggleSelectAll = () => {
     if (selected.length === leads.length) {
       setSelected([]);
@@ -1408,7 +1421,22 @@ const ChangeRM = ({ setHideBottomNav }) => {
                 onChange={value => onChange('rm_id', value)}
                 {...dd}
               />
-
+    <DropdownField
+                label="Project"
+                data={projectOptions}
+                placeholder="Select Project"
+                value={filters.project}
+                onChange={value => onChange('project', value)}
+                {...dd}
+              />
+              <DropdownField
+                label="Active Status"
+                data={LeadStatus}
+                placeholder="Select Status"
+                value={filters.active}
+                onChange={value => onChange('active', value)}
+                {...dd}
+              />
               <View style={styles.sheetDateRow}>
                 <View style={{ width: '48%' }}>
                   <InputField
