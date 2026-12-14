@@ -45,6 +45,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {keepPreviousData, useQuery} from '@tanstack/react-query';
 import {useNavigation} from '@react-navigation/native';
 import api from '../api/AxiosInstance';
+import { useSelector } from 'react-redux';
 
 /* ------------------------------------------------------------------ */
 /* Tokens                                                              */
@@ -1574,6 +1575,7 @@ const ASSIGNED_RANGE = {
 const ASSIGNED_OPTIONS = ['Today', 'Weekly', 'Monthly', 'Till Date', 'Custom'];
 
 function AllAssignedLeadsCard() {
+ 
   const [period, setPeriod] = useState('Monthly'); // default: Monthly
   const [range, setRange] = useState(null); // {from, to} for "Custom"
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -2028,10 +2030,11 @@ const agentLabel = it =>
   '';
 
 function AgentCard() {
+     const userInfo = useSelector(state => state.userInfo);
   const [period, setPeriod] = useState('Monthly'); // default: Monthly
   const [range, setRange] = useState(null); // {from, to} for "Custom"
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [rmId, setRmId] = useState(AGENT_RM_ID); // selected RM
+  const [rmId, setRmId] = useState(userInfo.id); // selected RM
 
   // RM list for the picker (same API as All Assigned Leads; the list of RMs
   // is returned for any range, "today" is the confirmed one)
