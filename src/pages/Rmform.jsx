@@ -546,7 +546,8 @@ export default function Rmform() {
     }
 
     if (!form.project_id) e.project_id = 'Project is required';
-    if (!form.com_id) e.com_id = 'Company is required';
+    // if (!form.com_id) e.com_id = 'Company is required';
+    if (isAdmin && !form.com_id) e.com_id = 'Company is required';
     if (!form.location_of_property) e.location_of_property = 'Location of property is required';
 
     return e;
@@ -568,6 +569,7 @@ export default function Rmform() {
     try {
       const payload = {
         ...form,
+        com_id: isAdmin ? form.com_id : 585,
         date_of_birth:
           form.date_of_birth && !isNaN(new Date(form.date_of_birth))
             ? form.date_of_birth
@@ -748,6 +750,7 @@ export default function Rmform() {
             />
 
             {isAdmin && (
+              <>
               <DropdownField
                 label="Company *"
                 data={Company}
@@ -756,8 +759,10 @@ export default function Rmform() {
                 onChange={value => onChange('com_id', value)}
                 {...ddShared}
               />
+               <ErrorText msg={errors.com_id} />
+               </>
             )}
-            <ErrorText msg={errors.com_id} />
+            {/* <ErrorText msg={errors.com_id} /> */}
             <DropdownField
               label="Project *"
               data={projectOptions}
