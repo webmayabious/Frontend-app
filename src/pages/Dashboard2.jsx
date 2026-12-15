@@ -2030,11 +2030,17 @@ const agentLabel = it =>
   '';
 
 function AgentCard() {
-     const userInfo = useSelector(state => state.userInfo);
+    const userInfo = useSelector(state => state.userInfo);
+  const userRole = useSelector(state => state.userRole);
+  const roles = Array.isArray(userRole) ? userRole : [userRole];
+  const isRm = roles.some(r => {
+    const v = String(r || '').toUpperCase().replace(/[^A-Z]/g, '');
+    return v === 'RM' || v === 'RELATIONSHIPMANAGER';
+  });
   const [period, setPeriod] = useState('Monthly'); // default: Monthly
   const [range, setRange] = useState(null); // {from, to} for "Custom"
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [rmId, setRmId] = useState(userInfo.id); // selected RM
+  const [rmId, setRmId] = useState(isRm ? userInfo?.id : undefined); // RM: own id
 
   // RM list for the picker (same API as All Assigned Leads; the list of RMs
   // is returned for any range, "today" is the confirmed one)
@@ -2049,7 +2055,13 @@ function AgentCard() {
     },
   });
   const rms = rmList || [];
-
+  // Admin / Business Head / City Head: pick the first RM in the list by default
+  useEffect(() => {
+    if (!isRm && !rmId && rms.length) {
+      setRmId(Number(rms[0].rm_id));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rmList]);
   // "Custom" opens the date picker first; the other options apply directly
   const onPeriod = p => {
     if (p === 'Custom') {
@@ -2125,13 +2137,17 @@ function AgentCard() {
   return (
     <>
       <Card
-        title={
-          <RmPicker
-            rms={rms}
-            valueId={rmId}
-            name={name}
-            onChange={setRmId}
-          />
+         title={
+          isRm ? (
+            `${userInfo?.Fname || ''} ${userInfo?.Lname || ''}`.trim() || 'My Leads'
+          ) : (
+            <RmPicker
+              rms={rms}
+              valueId={rmId}
+              name={name}
+              onChange={setRmId}
+            />
+          )
         }
         total={show(total)}
         totalLabel="Total Leads"
@@ -2216,7 +2232,13 @@ function AgentCard() {
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
 export default function Dashboard2() {
+    const userInfo = useSelector(state => state.userInfo);
+   console.log('userInfo',userInfo);
+     const userRole = useSelector(state => state.userRole);
+   console.log('userRole',userRole );
+   
   const insets = useSafeAreaInsets();
+ 
   const [refreshing, setRefreshing] = useState(false);
   const [runKey, setRunKey] = useState(0); // bump to replay the animations
 
@@ -2259,6 +2281,12 @@ export default function Dashboard2() {
   // The app header is already above this screen, so no safe-area inset here.
   const TOP_EXTRA = 14;
   const TOP_GAP = TOP_EXTRA;
+const roles = Array.isArray(userRole) ? userRole : [userRole];
+const showAgent = roles.some(r => {
+  const v = String(r || '').toUpperCase().replace(/[^A-Z]/g, '');
+  return v === 'RM' || v === 'RELATIONSHIPMANAGER';
+});
+
 
   return (
     <View style={s.root}>
@@ -2329,7 +2357,7 @@ export default function Dashboard2() {
             LeadAnalysisCard,
             RevenueCard,
             AllAssignedLeadsCard,
-            AgentCard,
+          AgentCard,
           ].map((CardComp, i) => (
             <Reveal key={`${runKey}-${i}`}>
               <CardComp />
