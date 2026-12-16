@@ -2,6 +2,7 @@
 // Same card design + same data-fetch pattern as LeadsListScreen
 // (FlatList, deduped infinite query, server-side search, "Showing 1 to N of T entries").
 // Keeps: "Book" button on every card -> BookingFormScreen with the lead's details pre-filled.
+// Adds : "View AI Call" button + AI Call modal (in-app audio player).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -26,6 +27,7 @@ import {
   PanResponder,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import Video from 'react-native-video';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useQuery, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,12 +40,15 @@ const COLORS = {
   mutedText: '#8A90B4',
   labelText: '#FFB85D',
   gold: '#f4c542',
+  goldDim: '#f4c54218',
+  goldBorder: '#f4c54235',
   accent: '#00cfff',
   accentDim: '#00cfff18',
   accentBorder: '#00cfff40',
   green: '#00C48C',
   red: '#FF6B6B',
   borderColor: '#ffffff20',
+  modalBg: '#21283a',
 };
 const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get('window');
 const scale = size => (SCREEN_WIDTH / 375) * size;
@@ -107,7 +112,6 @@ const makeCall = phoneNumber => {
           if (supported) {
             await Linking.openURL(appUrl);
           } else {
-            // Opens WhatsApp Web or the app if installed
             await Linking.openURL(webUrl);
           }
         } catch (error) {
@@ -133,11 +137,9 @@ const sendMail = async email => {
       if (supported) {
         await Linking.openURL(gmailUrl);
       } else {
-        // Fallback to mailto
         await Linking.openURL(`mailto:${email}`);
       }
     } else {
-      // iOS
       await Linking.openURL(`mailto:${email}`);
     }
   } catch (error) {
@@ -354,6 +356,17 @@ const DropdownField = ({
             {selected ? selected.label : placeholder || 'Select...'}
           </Text>
         </View>
+
+        {selected ? (
+          <TouchableOpacity
+            onPress={() => onChange && onChange(null)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={{ marginRight: 6 }}
+          >
+            <Icon name="close" size={15} color="#8a9daf" />
+          </TouchableOpacity>
+        ) : null}
+
         <Animated.View style={{ transform: [{ rotate: arrowRotate }] }}>
           <Icon name="keyboard-arrow-down" size={20} color="#8a9daf" />
         </Animated.View>
@@ -463,7 +476,7 @@ const InputField = ({ label, placeholder, icon, value, onChange, onPress }) => (
           placeholder={placeholder}
           placeholderTextColor="#aab8c4"
           style={styles.filterInput}
-          value={value}
+          value={value || ''}
           onChangeText={onChange}
           editable={!onPress}
           pointerEvents={onPress ? 'none' : 'auto'}
@@ -494,13 +507,389 @@ const RemarksText = ({ remarks }) => {
   );
 };
 
+/* ================= AI CALL HELPERS ================= */
+const TEMP_META = {
+  HOT: { color: COLORS.red },
+  WARM: { color: COLORS.gold },
+  COLD: { color: COLORS.accent },
+  UNQUALIFIED: { color: '#9aa5b4' },
+};
+
+const CALL_STATUS_META = {
+  COMPLETED: { color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' },
+  MISSED: { color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+  FAILED: { color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+};
+const DEFAULT_CALL_STATUS = { color: COLORS.gold, bg: '#f4c54222', border: '#f4c54260' };
+
+const formatDateTime = v => {
+  if (!v) return '';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+};
+
+// Full URL -> use as is. Relative key -> build from bucket + region.
+// (If the bucket is private, the backend must send a signed URL.)
+const getRecordingUrl = c => {
+  const key = c?.recording_key ? String(c.recording_key).trim() : '';
+  if (!key) return null;
+  if (/^https?:\/\//i.test(key)) return key;
+  if (!c?.recording_bucket) return null;
+  const region = c.recording_region || 'ap-south-1';
+  return `https://${c.recording_bucket}.s3.${region}.amazonaws.com/${encodeURI(
+    key.replace(/^\/+/, ''),
+  )}`;
+};
+
+const AIDetailRow = ({ label, value }) => {
+  if (value === null || value === undefined || value === '') return null;
+  return (
+    <View style={styles.aiRow}>
+      <Text style={styles.aiRowLabel}>{label}</Text>
+      <Text style={styles.aiRowValue}>{String(value)}</Text>
+    </View>
+  );
+};
+
+const fmtTime = sec => {
+  const t = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(t / 60)}:${pad(t % 60)}`;
+};
+
+// In-app audio player. Audio loads only after first Play.
+// `active` / `onStart` let the parent keep only one player running.
+const AudioPlayer = ({ uri, fallbackDuration = 0, active, onStart }) => {
+  const videoRef = useRef(null);
+  const [started, setStarted] = useState(false);
+  const [paused, setPaused] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [duration, setDuration] = useState(fallbackDuration);
+  const [current, setCurrent] = useState(0);
+  const [barW, setBarW] = useState(0);
+
+  // another player started -> pause this one
+  useEffect(() => {
+    if (!active) setPaused(true);
+  }, [active]);
+
+  const toggle = () => {
+    if (error) {
+      setError(false);
+      setStarted(false);
+      setCurrent(0);
+    }
+    if (!started || error) {
+      setStarted(true);
+      setLoading(true);
+      setPaused(false);
+      onStart && onStart();
+      return;
+    }
+    if (paused) onStart && onStart();
+    setPaused(p => !p);
+  };
+
+  const seekTo = x => {
+    if (!started || !duration || !barW) return;
+    const t = Math.min(Math.max(x / barW, 0), 1) * duration;
+    videoRef.current?.seek(t);
+    setCurrent(t);
+  };
+
+  const progress = duration > 0 ? Math.min(current / duration, 1) : 0;
+
+  return (
+    <View style={styles.audioWrap}>
+      {started && !error && (
+        <Video
+          ref={videoRef}
+          source={{ uri }}
+          paused={paused}
+          audioOnly
+          playInBackground={false}
+          ignoreSilentSwitch="ignore"
+          progressUpdateInterval={250}
+          style={styles.audioHidden}
+          onLoad={d => {
+            setDuration(d?.duration || fallbackDuration);
+            setLoading(false);
+          }}
+          onBuffer={({ isBuffering }) => setLoading(isBuffering)}
+          onProgress={p => setCurrent(p?.currentTime || 0)}
+          onEnd={() => {
+            setPaused(true);
+            setCurrent(0);
+            videoRef.current?.seek(0);
+          }}
+          onError={() => {
+            setError(true);
+            setLoading(false);
+            setPaused(true);
+          }}
+        />
+      )}
+
+      <TouchableOpacity style={styles.audioPlayBtn} onPress={toggle} activeOpacity={0.8}>
+        {loading ? (
+          <ActivityIndicator size="small" color={COLORS.accent} />
+        ) : (
+          <Icon
+            name={!started || paused || error ? 'play-arrow' : 'pause'}
+            size={24}
+            color={COLORS.accent}
+          />
+        )}
+      </TouchableOpacity>
+
+      <View style={{ flex: 1 }}>
+        <TouchableOpacity
+          activeOpacity={1}
+          onLayout={e => setBarW(e.nativeEvent.layout.width)}
+          onPress={e => seekTo(e.nativeEvent.locationX)}
+          style={styles.audioBarTouch}
+        >
+          {/* pointerEvents none -> locationX stays relative to the touch area */}
+          <View style={styles.audioBarBg} pointerEvents="none">
+            <View style={[styles.audioBarFill, { width: `${progress * 100}%` }]} />
+          </View>
+        </TouchableOpacity>
+        <View style={styles.audioTimeRow}>
+          <Text style={styles.audioTime}>{fmtTime(current)}</Text>
+          <Text style={styles.audioTime}>
+            {error ? 'Unable to play' : duration ? fmtTime(duration) : '--:--'}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+};
+
+const AICallModal = ({ visible, lead, onClose }) => {
+  const results = Array.isArray(lead?.ai_call_webhooks_call_results)
+    ? lead.ai_call_webhooks_call_results
+    : [];
+  const [playingId, setPlayingId] = useState(null);
+
+  useEffect(() => {
+    if (!visible) setPlayingId(null);
+  }, [visible]);
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.rmHistoryOverlay}>
+        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
+
+        <View style={styles.rmHistorySheet}>
+          <View style={styles.handleBar} />
+
+          <View style={styles.modalHeader}>
+            <View style={[styles.filterModalTitleRow, { flex: 1 }]}>
+              <Icon name="auto-awesome" size={18} color={COLORS.accent} />
+              <Text style={[styles.modalTitle, { flexShrink: 1 }]} numberOfLines={1}>
+                AI Calls{lead?.name ? ` · ${String(lead.name).trim()}` : ''}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={onClose}>
+              <Icon name="close" size={20} color={COLORS.mutedText} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.filterDivider} />
+
+          {results.length === 0 ? (
+            <Text style={styles.rmHistoryEmpty}>No AI call found</Text>
+          ) : (
+            <ScrollView
+              style={styles.rmHistoryScroll}
+              contentContainerStyle={{ paddingBottom: 12 }}
+              showsVerticalScrollIndicator={false}
+              nestedScrollEnabled
+            >
+              {results.map((c, idx) => {
+                const cid = c?.id ?? idx;
+                const temp =
+                  TEMP_META[String(c?.qualification_temperature).toUpperCase()] ||
+                  TEMP_META.UNQUALIFIED;
+                const statusMeta =
+                  CALL_STATUS_META[String(c?.call_status).toUpperCase()] || DEFAULT_CALL_STATUS;
+                const req = c?.requirements || {};
+                const hasReq = Object.values(req).some(Boolean);
+                const objections = Array.isArray(c?.objections) ? c.objections : [];
+                const recUrl = getRecordingUrl(c);
+                const siteVisitKnown =
+                  c?.site_visit_interested !== null && c?.site_visit_interested !== undefined;
+                const siteVisitYes =
+                  c?.site_visit_interested === true ||
+                  c?.site_visit_interested === 1 ||
+                  c?.site_visit_interested === '1';
+
+                return (
+                  <View key={cid} style={styles.aiCard}>
+                    {/* header */}
+                    <View style={styles.aiCardHeader}>
+                      <Text style={styles.aiTrigger} numberOfLines={2}>
+                        {c?.trigger_label || c?.trigger_name || 'AI Call'}
+                      </Text>
+                      <View
+                        style={[
+                          styles.aiBadge,
+                          { backgroundColor: statusMeta.bg, borderColor: statusMeta.border },
+                        ]}
+                      >
+                        <Text style={[styles.aiBadgeText, { color: statusMeta.color }]}>
+                          {c?.call_status || 'N/A'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.aiDate}>
+                      {formatDateTime(c?.created_at)}
+                      {c?.ai_call_id ? `  ·  ${c.ai_call_id}` : ''}
+                    </Text>
+
+                    {/* stats */}
+                    <View style={styles.aiStatsRow}>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>TEMPERATURE</Text>
+                        <Text style={[styles.aiStatValue, { color: temp.color }]}>
+                          {c?.qualification_temperature || 'N/A'}
+                        </Text>
+                      </View>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>DURATION</Text>
+                        <Text style={styles.aiStatValue}>{c?.call_duration ?? 0}s</Text>
+                      </View>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>SCORE</Text>
+                        <Text style={[styles.aiStatValue, { color: COLORS.accent }]}>
+                          {c?.qualification_score ?? 'N/A'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* recording (plays inside the app) */}
+                    {recUrl ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>RECORDING</Text>
+                        <AudioPlayer
+                          uri={recUrl}
+                          fallbackDuration={Number(c?.call_duration) || 0}
+                          active={playingId === cid}
+                          onStart={() => setPlayingId(cid)}
+                        />
+                      </>
+                    ) : null}
+
+                    {c?.summary ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>SUMMARY</Text>
+                        <Text style={styles.aiText}>{c.summary}</Text>
+                      </>
+                    ) : null}
+
+                    {c?.next_action ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>NEXT ACTION</Text>
+                        <Text style={[styles.aiText, { color: COLORS.gold }]}>
+                          {c.next_action}
+                        </Text>
+                      </>
+                    ) : null}
+
+                    {/* details (only filled ones are shown) */}
+                    <AIDetailRow label="Outcome" value={c?.outcome} />
+                    {/* Budget / Purpose etc. only when REQUIREMENTS doesn't already show them */}
+                    {!req.budget && <AIDetailRow label="Budget" value={c?.budget} />}
+                    {!req.purpose && <AIDetailRow label="Purpose" value={c?.purpose_type} />}
+                    {!req.configuration && <AIDetailRow label="Flat Type" value={c?.flat_type} />}
+                    {!req.timeline && (
+                      <AIDetailRow label="Planning To Buy" value={c?.planning_to_buy_date} />
+                    )}
+                    <AIDetailRow label="Callback By" value={c?.callback_by} />
+                    <AIDetailRow label="Callback Due" value={formatDateTime(c?.callback_due_at)} />
+                    <AIDetailRow label="Callback Reason" value={c?.callback_reason} />
+                    <AIDetailRow label="Callback Notes" value={c?.callback_notes} />
+                    {siteVisitKnown && (
+                      <AIDetailRow
+                        label="Site Visit Interested"
+                        value={siteVisitYes ? 'Yes' : 'No'}
+                      />
+                    )}
+                    <AIDetailRow label="Site Visit Date" value={c?.site_visit_date} />
+                    <AIDetailRow label="Preferred Day" value={c?.site_visit_preferred_day} />
+
+                    {hasReq && (
+                      <>
+                        <Text style={styles.aiSectionTitle}>REQUIREMENTS</Text>
+                        <AIDetailRow label="Budget" value={req.budget} />
+                        <AIDetailRow label="Purpose" value={req.purpose} />
+                        <AIDetailRow label="Location" value={req.location} />
+                        <AIDetailRow label="Timeline" value={req.timeline} />
+                        <AIDetailRow label="Configuration" value={req.configuration} />
+                      </>
+                    )}
+
+                    {objections.length > 0 && (
+                      <>
+                        <Text style={styles.aiSectionTitle}>OBJECTIONS</Text>
+                        {objections.map((o, i) => (
+                          <Text key={i} style={styles.aiText}>
+                            • {typeof o === 'string' ? o : JSON.stringify(o)}
+                          </Text>
+                        ))}
+                      </>
+                    )}
+
+                    {c?.remarks ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>REMARKS</Text>
+                        <Text style={styles.aiText}>{c.remarks}</Text>
+                      </>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <View style={styles.filterDivider} />
+          <View style={styles.rmHistoryBtnRow}>
+            <TouchableOpacity style={styles.cancelBtn} onPress={onClose}>
+              <Text style={styles.cancelBtnText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
 /* ================= SITE CARD (same design as Leads List) ================= */
-const SiteCard = ({ data, navigation }) => {
+const SiteCard = ({ data, navigation, onAICallPress }) => {
   const remarks =
     data?.propertyfeedbacks
       ?.map(x => x?.remarks)
       ?.filter(Boolean)
       ?.join(', ') || 'No Remarks Available';
+
+  const aiCalls = Array.isArray(data?.ai_call_webhooks_call_results)
+    ? data.ai_call_webhooks_call_results
+    : [];
 
   const isTodayCard = isCallbackToday(data?.propertyfeedbacks);
   const cardBorderColor = isTodayCard ? '#30bb7896' : 'rgba(255,255,255,0.2)';
@@ -653,8 +1042,9 @@ const SiteCard = ({ data, navigation }) => {
         </View>
       </View>
 
-      {/* Footer: [View Interaction] [Book]            status
-          Book is hidden when the lead is already "Booking Done". */}
+      {/* Footer: [View Interaction] [View AI Call] [Book]            status
+          Book is hidden when the lead is already "Booking Done".
+          View AI Call shows only when the lead has AI call results. */}
       <View style={styles.cardFooter}>
         <View style={styles.footerButtons}>
           <TouchableOpacity
@@ -663,8 +1053,19 @@ const SiteCard = ({ data, navigation }) => {
             activeOpacity={0.8}
           >
             <Icon name="forum" size={12} color={COLORS.accent} />
-            <Text style={styles.interactionBtnText}>View Interaction</Text>
+            <Text style={styles.interactionBtnText} numberOfLines={1}>View Interaction</Text>
           </TouchableOpacity>
+
+          {aiCalls.length > 0 && (
+            <TouchableOpacity
+              style={styles.aiCallBtn}
+              onPress={() => onAICallPress && onAICallPress(data)}
+              activeOpacity={0.8}
+            >
+              <Icon name="auto-awesome" size={13} color={COLORS.gold} />
+              <Text style={styles.aiCallBtnText} numberOfLines={1}>View AI Call</Text>
+            </TouchableOpacity>
+          )}
 
           {!isBookingDone && (
             <TouchableOpacity
@@ -677,7 +1078,7 @@ const SiteCard = ({ data, navigation }) => {
           )}
         </View>
 
-        <Text style={styles.completed} numberOfLines={1}>
+        <Text style={styles.completed}>
           {data?.propertyfeedbacks?.map(x => x.propertycallstatus?.name).join(', ') || 'N/A'}
         </Text>
       </View>
@@ -704,11 +1105,13 @@ const FilterBottomSheet = ({
   LeadStatus,
   showFromPicker,
   showToPicker,
+  showSiteFromPicker,
+  showSiteToPicker,
   setShowFromPicker,
   setShowToPicker,
+  setShowSiteFromPicker,
+  setShowSiteToPicker,
   onDateChange,
-  setActivePicker,
-  activePicker,
 }) => {
   const insets = useSafeAreaInsets();
   const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
@@ -1069,7 +1472,7 @@ const FilterBottomSheet = ({
                   placeholder="YYYY-MM-DD"
                   icon="calendar-today"
                   value={filters.siteVisitFromDate}
-                  onPress={() => setActivePicker(true)}
+                  onPress={() => setShowSiteFromPicker(true)}
                 />
               </View>
               <View style={{ width: '48%' }}>
@@ -1078,16 +1481,14 @@ const FilterBottomSheet = ({
                   placeholder="YYYY-MM-DD"
                   icon="calendar-today"
                   value={filters.siteVisitToDate}
-                  onPress={() => setActivePicker(true)}
+                  onPress={() => setShowSiteToPicker(true)}
                 />
               </View>
             </View>
 
             {showFromPicker && (
               <DateTimePicker
-                value={
-                  filters.fromDate ? new Date(filters.fromDate) : new Date()
-                }
+                value={filters.fromDate ? new Date(filters.fromDate) : new Date()}
                 mode="date"
                 display="default"
                 onChange={(e, d) => onDateChange(e, d, 'fromDate')}
@@ -1101,7 +1502,7 @@ const FilterBottomSheet = ({
                 onChange={(e, d) => onDateChange(e, d, 'toDate')}
               />
             )}
-            {activePicker && (
+            {showSiteFromPicker && (
               <DateTimePicker
                 value={
                   filters.siteVisitFromDate
@@ -1113,7 +1514,7 @@ const FilterBottomSheet = ({
                 onChange={(e, d) => onDateChange(e, d, 'siteVisitFromDate')}
               />
             )}
-            {activePicker && (
+            {showSiteToPicker && (
               <DateTimePicker
                 value={
                   filters.siteVisitToDate
@@ -1158,11 +1559,23 @@ const TotalLeadScreen = () => {
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showTopBtn, setShowTopBtn] = useState(false);
 
+  // ── AI call sheet (lead is kept after close so there is no empty flash while sliding out) ──
+  const [aiCallLead, setAiCallLead] = useState(null);
+  const [aiCallVisible, setAiCallVisible] = useState(false);
+
+  const openAICall = lead => {
+    setAiCallLead(lead);
+    setAiCallVisible(true);
+  };
+
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState();
+
+  // one flag per date picker (so two pickers never open together)
   const [showFromPicker, setShowFromPicker] = useState(false);
   const [showToPicker, setShowToPicker] = useState(false);
-  const [activePicker, setActivePicker] = useState(null);
+  const [showSiteFromPicker, setShowSiteFromPicker] = useState(false);
+  const [showSiteToPicker, setShowSiteToPicker] = useState(false);
 
   const formatDate = date => {
     if (!date) return '';
@@ -1175,21 +1588,15 @@ const TotalLeadScreen = () => {
   };
 
   const onDateChange = (event, selectedDate, key) => {
-    const isFrom = key === 'fromDate';
-
-    if (isFrom) {
-      setShowFromPicker(false);
-    } else {
-      setActivePicker(false);
-    }
-
-    if (key === 'toDate') {
-      setShowToPicker(false);
-    }
-
-    if (selectedDate) {
-      onChange(key, formatDate(selectedDate));
-    }
+    const closers = {
+      fromDate: setShowFromPicker,
+      toDate: setShowToPicker,
+      siteVisitFromDate: setShowSiteFromPicker,
+      siteVisitToDate: setShowSiteToPicker,
+    };
+    closers[key] && closers[key](false);
+    if (event?.type === 'dismissed') return;
+    if (selectedDate) onChange(key, formatDate(selectedDate));
   };
 
   /* ================= INFINITE QUERY (same pattern as Leads List) ================= */
@@ -1203,27 +1610,30 @@ const TotalLeadScreen = () => {
   } = useInfiniteQuery({
     queryKey: ['TotalLead', appliedFilters, searchText],
     queryFn: async ({ pageParam = 1 }) => {
+      // read ONLY the applied filters, so editing the sheet never changes the running query
+      const f = appliedFilters || EMPTY_FILTERS;
+
       const res = await api.get('/api/pm/getAllPropertyLeadsWithAndWihoutRM', {
         params: {
           page: pageParam,
           limit: 20,
           search: searchText || undefined,
-          company_id: filters.company_id || undefined,
-          rm_id: filters.rm_id || undefined,
-          fromDate: filters.fromDate || undefined,
-          toDate: filters.toDate || undefined,
-          project: filters.project || undefined,
-          location: filters.location || undefined,
-          active: filters.active || undefined,
-          status: filters.active || undefined,
-          lead_status: filters.lead_status || undefined,
-          lead_sub_status: filters.lead_sub_status || undefined,
-          lead_qualification: filters.lead_qualification || undefined,
-          call_status: filters.call_status || undefined,
-          siteVisitFromDate: filters.siteVisitFromDate || undefined,
-          siteVisitToDate: filters.siteVisitToDate || undefined,
-          reference: filters.lead_source || undefined,
-          no_remark: filters.no_remark ? true : undefined,
+          company_id: f.company_id || undefined,
+          rm_id: f.rm_id || undefined,
+          fromDate: f.fromDate || undefined,
+          toDate: f.toDate || undefined,
+          project: f.project || undefined,
+          location: f.location || undefined,
+          active: f.active || undefined,
+          status: f.active || undefined,
+          lead_status: f.lead_status || undefined,
+          lead_sub_status: f.lead_sub_status || undefined,
+          lead_qualification: f.lead_qualification || undefined,
+          call_status: f.call_status || undefined,
+          siteVisitFromDate: f.siteVisitFromDate || undefined,
+          siteVisitToDate: f.siteVisitToDate || undefined,
+          reference: f.lead_source || undefined,
+          no_remark: f.no_remark ? true : undefined,
         },
       });
       return res.data;
@@ -1394,7 +1804,7 @@ const TotalLeadScreen = () => {
               </TouchableOpacity>
               <Icon name="people" size={23} color="#ffffff" />
               <Text style={styles.screenTitle} numberOfLines={1}>
-               Total Leads Till Date
+                Total Leads Till Date
               </Text>
             </View>
 
@@ -1413,7 +1823,9 @@ const TotalLeadScreen = () => {
           ref={listRef}
           data={leads}
           keyExtractor={(item, i) => (item?.id != null ? `lead-${item.id}` : `lead-idx-${i}`)}
-          renderItem={({ item }) => <SiteCard data={item} navigation={navigation} />}
+          renderItem={({ item }) => (
+            <SiteCard data={item} navigation={navigation} onAICallPress={openAICall} />
+          )}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
@@ -1499,11 +1911,20 @@ const TotalLeadScreen = () => {
           LeadStatus={LeadStatus}
           showFromPicker={showFromPicker}
           showToPicker={showToPicker}
+          showSiteFromPicker={showSiteFromPicker}
+          showSiteToPicker={showSiteToPicker}
           setShowFromPicker={setShowFromPicker}
           setShowToPicker={setShowToPicker}
+          setShowSiteFromPicker={setShowSiteFromPicker}
+          setShowSiteToPicker={setShowSiteToPicker}
           onDateChange={onDateChange}
-          setActivePicker={setActivePicker}
-          activePicker={activePicker}
+        />
+
+        {/* AI CALL DETAILS SHEET */}
+        <AICallModal
+          visible={aiCallVisible}
+          lead={aiCallLead}
+          onClose={() => setAiCallVisible(false)}
         />
 
         {/* TOP BUTTON */}
@@ -1592,7 +2013,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 16,
   },
-  footerText: { color:'#fff', fontSize: 12 },
+  footerText: { color: '#fff', fontSize: 12 },
   emptyWrap: { alignItems: 'center', marginTop: 80, gap: 12 },
   empty: { color: 'rgba(255,255,255,0.40)', fontSize: 15 },
 
@@ -1675,18 +2096,11 @@ const styles = StyleSheet.create({
   extraRow: { flexDirection: 'row', alignItems: 'flex-start' },
   remarksCardText: { fontSize: 11, color: COLORS.white, lineHeight: 16 },
   readMore: { color: COLORS.accent, fontWeight: '600' },
-  cardFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 10,
-    gap: 6,
-  },
+  cardFooter: { marginTop: 10, gap: 8 },
   footerButtons: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 1,
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 6,
   },
   interactionBtn: {
@@ -1698,7 +2112,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.accentBorder,
     borderRadius: 20,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 5,
   },
   interactionBtnText: { color: COLORS.accent, fontSize: 11, fontWeight: '600' },
@@ -1711,6 +2125,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     paddingHorizontal: 14,
     paddingVertical: 6,
+    flexShrink: 0,
     elevation: 3,
     shadowColor: '#1d6fe0',
     shadowOpacity: 0.5,
@@ -1718,7 +2133,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
   },
   bookButtonText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
-  completed: { color: COLORS.mutedText, fontSize: 11, flexShrink: 1, textAlign: 'right' },
+  completed: { color: COLORS.mutedText, fontSize: 11, lineHeight: 15, textAlign: 'right', alignSelf: 'stretch' },
 
   /* ── Top button (FAB style) ── */
   topButton: {
@@ -1738,6 +2153,144 @@ const styles = StyleSheet.create({
     elevation: 12,
     zIndex: 999,
   },
+
+  /* ── Modal common (used by AI Call sheet) ── */
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  modalTitle: { color: '#d7dbe2', fontSize: 17, fontWeight: '700' },
+  cancelBtn: {
+    backgroundColor: '#2b3348',
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#39415a',
+  },
+  cancelBtnText: { color: '#c3cbdb', fontWeight: '600', fontSize: 13 },
+  handleBar: {
+    width: 38,
+    height: 4,
+    backgroundColor: '#b0bec5',
+    borderRadius: 4,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  filterModalTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  filterDivider: { height: 1, backgroundColor: 'rgba(255,255,255,0.08)', marginVertical: 12 },
+  rmHistoryOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  rmHistorySheet: {
+    backgroundColor: COLORS.modalBg,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+    maxHeight: SCREEN_HEIGHT * 0.85,
+    width: '100%',
+  },
+  rmHistoryEmpty: {
+    color: COLORS.mutedText,
+    textAlign: 'center',
+    marginVertical: 32,
+    fontSize: 13,
+  },
+  rmHistoryBtnRow: { flexDirection: 'row', justifyContent: 'flex-end' },
+  rmHistoryScroll: { flexShrink: 1, width: '100%' },
+
+  /* ── AI Call ── */
+  aiCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 1,
+    backgroundColor: COLORS.goldDim,
+    borderWidth: 1,
+    borderColor: COLORS.goldBorder,
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  aiCallBtnText: { color: COLORS.gold, fontSize: 11, fontWeight: '600' },
+  aiCard: {
+    backgroundColor: '#2b3348',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#39415a',
+  },
+  aiCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  aiTrigger: { color: '#fff', fontSize: 13, fontWeight: '700', flex: 1 },
+  aiBadge: { borderRadius: 20, paddingHorizontal: 10, paddingVertical: 3, borderWidth: 0.8 },
+  aiBadgeText: { fontSize: 10, fontWeight: '700' },
+  aiDate: { color: COLORS.mutedText, fontSize: 11, marginTop: 4 },
+  aiStatsRow: {
+    flexDirection: 'row',
+    marginTop: 12,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: '#ffffff10',
+  },
+  aiStat: { flex: 1, alignItems: 'center' },
+  aiStatLabel: { color: COLORS.mutedText, fontSize: 9, fontWeight: '600', letterSpacing: 0.4 },
+  aiStatValue: { color: '#fff', fontSize: 12, fontWeight: '700', marginTop: 2 },
+  aiSectionTitle: {
+    color: COLORS.labelText,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    marginTop: 12,
+    marginBottom: 4,
+  },
+  aiText: { color: '#c3cbdb', fontSize: 12, lineHeight: 18 },
+  aiRow: { flexDirection: 'row', marginTop: 6, gap: 8 },
+  aiRowLabel: { color: COLORS.mutedText, fontSize: 11, fontWeight: '600', width: 110 },
+  aiRowValue: { color: '#fff', fontSize: 11, flex: 1 },
+  audioWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.accentDim,
+    borderWidth: 1,
+    borderColor: COLORS.accentBorder,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  audioHidden: { position: 'absolute', width: 1, height: 1, opacity: 0 },
+  audioPlayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,207,255,0.15)',
+    borderWidth: 1,
+    borderColor: COLORS.accentBorder,
+  },
+  audioBarTouch: { height: 22, justifyContent: 'center' },
+  audioBarBg: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    overflow: 'hidden',
+  },
+  audioBarFill: { height: 4, backgroundColor: COLORS.accent },
+  audioTimeRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  audioTime: { color: COLORS.mutedText, fontSize: 10 },
 
   /* ── Filter bottom sheet ── */
   backdrop: {

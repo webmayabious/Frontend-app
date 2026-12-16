@@ -22,12 +22,14 @@ import {
   DeviceEventEmitter,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import Video from 'react-native-video';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import api from '../api/AxiosInstance';
 import Icon1 from 'react-native-vector-icons/Ionicons';
+
 const screenHeight = Dimensions.get('window').height;
 const SCREEN_HEIGHT = screenHeight;
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -95,8 +97,10 @@ const parseAlert = (title = '', buttons = []) => {
   const cleanTitle = raw.replace(/^(?:[\u2705\u274C\u26A0]\uFE0F?|\uD83C\uDF89)\s*/, '');
   return { type, cleanTitle };
 };
+
 // Name of the booking form screen in your navigator
 const BOOKING_FORM_ROUTE = 'BookingFormScreen';
+
 const CustomAlertHost = () => {
   const [config, setConfig] = useState(null);
   const anim = useRef(new Animated.Value(0)).current;
@@ -141,14 +145,14 @@ const CustomAlertHost = () => {
   };
 
   const opacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: 'clamp' });
-  const scale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] });
+  const scaleAnim = anim.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] });
 
   return (
     <Modal transparent visible animationType="none" statusBarTranslucent onRequestClose={dismiss}>
       <Animated.View style={[styles.alertOverlay, { opacity }]}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={dismiss} />
 
-        <Animated.View style={[styles.alertBox, { opacity, transform: [{ scale }] }]}>
+        <Animated.View style={[styles.alertBox, { opacity, transform: [{ scale: scaleAnim }] }]}>
           <View style={[styles.alertTopBar, { backgroundColor: t.color }]} />
 
           <View style={[styles.alertIconWrap, { backgroundColor: t.color + '1f', borderColor: t.color + '55' }]}>
@@ -842,15 +846,386 @@ const RemarksText = ({ remarks }) => {
 
 const pad = n => String(n).padStart(2, '0');
 
+// ─── AI CALL HELPERS ──────────────────────────────────────────────────────────
+
+const TEMP_META = {
+  HOT: { color: COLORS.red },
+  WARM: { color: COLORS.gold },
+  COLD: { color: COLORS.accent },
+  UNQUALIFIED: { color: '#9aa5b4' },
+};
+
+const CALL_STATUS_META = {
+  COMPLETED: { color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' },
+  MISSED: { color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+  FAILED: { color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+};
+const DEFAULT_CALL_STATUS = { color: COLORS.gold, bg: '#f4c54222', border: '#f4c54260' };
+
+const toArray = v => (Array.isArray(v) ? v : []);
+
+const formatDateTime = v => {
+  if (!v) return '';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true,
+  });
+};
+
+const fmtTime = sec => {
+  const t = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(t / 60)}:${pad(t % 60)}`;
+};
+
+// recording_key can be a full URL or an S3 key (bucket + region come in the same object)
+const getRecordingUrl = c => {
+  const k = String(c?.recording_key ?? '').trim();
+  if (!k) return null;
+  if (/^https?:\/\//i.test(k)) {
+    try { return encodeURI(decodeURI(k)); } catch { return k; }
+  }
+  if (!c?.recording_bucket) return null;
+  const region = c?.recording_region || 'ap-south-1';
+  return `https://${c.recording_bucket}.s3.${region}.amazonaws.com/${encodeURI(k.replace(/^\/+/, ''))}`;
+};
+
+const AIDetailRow = ({ label, value }) => {
+  if (value === null || value === undefined || value === '') return null;
+  return (
+    <View style={styles.aiRow}>
+      <Text style={styles.aiRowLabel}>{label}</Text>
+      <Text style={styles.aiRowValue}>{String(value)}</Text>
+    </View>
+  );
+};
+
+// In-app audio player. Audio loads only after the first Play press.
+const AudioPlayer = ({ uri, fallbackDuration = 0, active, onStart }) => {
+  const videoRef = useRef(null);
+  const [started, setStarted] = useState(false);
+  const [paused, setPaused] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [duration, setDuration] = useState(fallbackDuration);
+  const [current, setCurrent] = useState(0);
+  const [barW, setBarW] = useState(0);
+
+  // another recording started -> pause this one
+  useEffect(() => {
+    if (!active) setPaused(true);
+  }, [active]);
+
+  const toggle = () => {
+    if (error) {
+      setError(false);
+      setStarted(false);
+      setCurrent(0);
+    }
+    if (!started || error) {
+      setStarted(true);
+      setLoading(true);
+      setPaused(false);
+      onStart && onStart();
+      return;
+    }
+    if (paused) onStart && onStart();
+    setPaused(p => !p);
+  };
+
+  const seekTo = x => {
+    if (!started || !duration || !barW) return;
+    const t = Math.min(Math.max(x / barW, 0), 1) * duration;
+    videoRef.current?.seek(t);
+    setCurrent(t);
+  };
+
+  const progress = duration > 0 ? Math.min(current / duration, 1) : 0;
+
+  return (
+    <View style={styles.audioWrap}>
+      {started && !error && (
+        <Video
+          ref={videoRef}
+          source={{ uri }}
+          paused={paused}
+          audioOnly
+          playInBackground={false}
+          ignoreSilentSwitch="ignore"
+          progressUpdateInterval={250}
+          style={styles.audioHidden}
+          onLoad={d => {
+            setDuration(d?.duration || fallbackDuration);
+            setLoading(false);
+          }}
+          onBuffer={({ isBuffering }) => setLoading(isBuffering)}
+          onProgress={p => setCurrent(p?.currentTime || 0)}
+          onEnd={() => {
+            setPaused(true);
+            setCurrent(0);
+            videoRef.current?.seek(0);
+          }}
+          onError={() => {
+            setError(true);
+            setLoading(false);
+            setPaused(true);
+          }}
+        />
+      )}
+
+      <TouchableOpacity style={styles.audioPlayBtn} onPress={toggle} activeOpacity={0.8}>
+        {loading ? (
+          <ActivityIndicator size="small" color={COLORS.accent} />
+        ) : (
+          <Icon
+            name={!started || paused || error ? 'play-arrow' : 'pause'}
+            size={24}
+            color={COLORS.accent}
+          />
+        )}
+      </TouchableOpacity>
+
+      <View style={{ flex: 1 }}>
+        <TouchableOpacity
+          activeOpacity={1}
+          onLayout={e => setBarW(e.nativeEvent.layout.width)}
+          onPress={e => seekTo(e.nativeEvent.locationX)}
+          style={styles.audioBarTouch}
+        >
+          <View style={styles.audioBarBg}>
+            <View style={[styles.audioBarFill, { width: `${progress * 100}%` }]} />
+          </View>
+        </TouchableOpacity>
+        <View style={styles.audioTimeRow}>
+          <Text style={styles.audioTime}>{fmtTime(current)}</Text>
+          <Text style={styles.audioTime}>
+            {error ? 'Unable to play' : duration ? fmtTime(duration) : '--:--'}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+};
+
+const AICallModal = ({ visible, lead, onClose }) => {
+  const [playingId, setPlayingId] = useState(null);
+
+  // newest call first
+  const results = useMemo(
+    () =>
+      [...toArray(lead?.ai_call_webhooks_call_results)].sort(
+        (a, b) => new Date(b?.created_at) - new Date(a?.created_at),
+      ),
+    [lead],
+  );
+
+  useEffect(() => {
+    if (!visible) setPlayingId(null);
+  }, [visible]);
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.aiOverlay}>
+        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
+
+        <View style={styles.aiSheet}>
+          <View style={styles.aiHandle} />
+
+          <View style={styles.aiModalHeader}>
+            <View style={styles.aiModalTitleRow}>
+              <Icon name="auto-awesome" size={18} color={COLORS.accent} />
+              <Text style={styles.aiModalTitle} numberOfLines={1}>
+                AI Calls{lead?.name ? ` · ${lead.name}` : ''}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Icon name="close" size={20} color={COLORS.mutedText} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.aiDivider} />
+
+          {results.length === 0 ? (
+            <Text style={styles.aiEmpty}>No AI call found</Text>
+          ) : (
+            <ScrollView
+              style={styles.aiScroll}
+              contentContainerStyle={{ paddingBottom: 12 }}
+              showsVerticalScrollIndicator={false}
+              nestedScrollEnabled
+            >
+              {results.map((c, idx) => {
+                const cid = c?.id ?? idx;
+                const temp =
+                  TEMP_META[String(c?.qualification_temperature).toUpperCase()] ||
+                  TEMP_META.UNQUALIFIED;
+                const statusMeta =
+                  CALL_STATUS_META[String(c?.call_status).toUpperCase()] || DEFAULT_CALL_STATUS;
+                const req = c?.requirements || {};
+                const hasReq = Object.values(req).some(Boolean);
+                const objections = toArray(c?.objections);
+                const recUrl = getRecordingUrl(c);
+
+                return (
+                  <View key={cid} style={styles.aiCard}>
+                    <View style={styles.aiCardHeader}>
+                      <Text style={styles.aiTrigger} numberOfLines={2}>
+                        {c?.trigger_label || c?.trigger_name || 'AI Call'}
+                      </Text>
+                      <View
+                        style={[
+                          styles.aiBadge,
+                          { backgroundColor: statusMeta.bg, borderColor: statusMeta.border },
+                        ]}
+                      >
+                        <Text style={[styles.aiBadgeText, { color: statusMeta.color }]}>
+                          {c?.call_status || 'N/A'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.aiDate}>
+                      {formatDateTime(c?.created_at)}
+                      {c?.ai_call_id ? `  ·  ${c.ai_call_id}` : ''}
+                    </Text>
+
+                    <View style={styles.aiStatsRow}>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>TEMPERATURE</Text>
+                        <Text style={[styles.aiStatValue, { color: temp.color }]}>
+                          {c?.qualification_temperature || 'N/A'}
+                        </Text>
+                      </View>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>DURATION</Text>
+                        <Text style={styles.aiStatValue}>{c?.call_duration ?? 0}s</Text>
+                      </View>
+                      <View style={styles.aiStat}>
+                        <Text style={styles.aiStatLabel}>SCORE</Text>
+                        <Text style={[styles.aiStatValue, { color: COLORS.accent }]}>
+                          {c?.qualification_score ?? 'N/A'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {recUrl ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>RECORDING</Text>
+                        <AudioPlayer
+                          uri={recUrl}
+                          fallbackDuration={Number(c?.recording_duration || c?.call_duration) || 0}
+                          active={playingId === cid}
+                          onStart={() => setPlayingId(cid)}
+                        />
+                      </>
+                    ) : null}
+
+                    {c?.summary ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>SUMMARY</Text>
+                        <Text style={styles.aiText}>{c.summary}</Text>
+                      </>
+                    ) : null}
+
+                    {c?.next_action ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>NEXT ACTION</Text>
+                        <Text style={[styles.aiText, { color: COLORS.gold }]}>{c.next_action}</Text>
+                      </>
+                    ) : null}
+
+                    <AIDetailRow label="Outcome" value={c?.outcome} />
+                    <AIDetailRow label="Flat Type" value={c?.flat_type} />
+                    <AIDetailRow label="Budget" value={c?.budget} />
+                    <AIDetailRow label="Purpose" value={c?.purpose_type} />
+                    <AIDetailRow label="Planning To Buy" value={c?.planning_to_buy_date} />
+                    <AIDetailRow label="Callback By" value={c?.callback_by} />
+                    <AIDetailRow label="Callback Due" value={formatDateTime(c?.callback_due_at)} />
+                    <AIDetailRow label="Callback Reason" value={c?.callback_reason} />
+                    <AIDetailRow label="Callback Notes" value={c?.callback_notes} />
+                    <AIDetailRow
+                      label="Site Visit Interested"
+                      value={
+                        c?.site_visit_interested == null
+                          ? null
+                          : c.site_visit_interested
+                            ? 'Yes'
+                            : 'No'
+                      }
+                    />
+                    <AIDetailRow label="Site Visit Date" value={c?.site_visit_date} />
+                    <AIDetailRow label="Preferred Day" value={c?.site_visit_preferred_day} />
+
+                    {hasReq && (
+                      <>
+                        <Text style={styles.aiSectionTitle}>REQUIREMENTS</Text>
+                        <AIDetailRow label="Budget" value={req.budget} />
+                        <AIDetailRow label="Purpose" value={req.purpose} />
+                        <AIDetailRow label="Location" value={req.location} />
+                        <AIDetailRow label="Timeline" value={req.timeline} />
+                        <AIDetailRow label="Configuration" value={req.configuration} />
+                      </>
+                    )}
+
+                    {objections.length > 0 && (
+                      <>
+                        <Text style={styles.aiSectionTitle}>OBJECTIONS</Text>
+                        {objections.map((o, i) => (
+                          <Text key={i} style={styles.aiText}>
+                            • {typeof o === 'string' ? o : o?.text || o?.objection || JSON.stringify(o)}
+                          </Text>
+                        ))}
+                      </>
+                    )}
+
+                    {c?.remarks ? (
+                      <>
+                        <Text style={styles.aiSectionTitle}>REMARKS</Text>
+                        <Text style={styles.aiText}>{c.remarks}</Text>
+                      </>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <View style={styles.aiDivider} />
+          <View style={styles.aiBtnRow}>
+            <TouchableOpacity style={styles.aiCloseBtn} onPress={onClose}>
+              <Text style={styles.aiCloseBtnText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
 // ─── LEAD CARD ────────────────────────────────────────────────────────────────
 
-const SiteCard = ({ data, navigation }) => {
+const STATUS_META = {
+  '1': { text: 'Active', color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' },
+  '2': { text: 'Inactive', color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
+  '5': { text: 'Booking Done', color: '#9aa5b4', bg: '#6b778522', border: '#6b778560' },
+  '6': { text: 'Prospect', color: COLORS.gold, bg: '#f4c54222', border: '#f4c54260' },
+};
+
+const SiteCard = ({ data, navigation, onAICallPress }) => {
   const remarks =
     data?.propertyfeedbacks
       ?.map(x => x?.remarks)
       ?.filter(Boolean)
       ?.join(', ') || 'No Remarks Available';
-  const isBookingDone = data?.active === '5';
+  const isBookingDone = String(data?.active) === '5';
+  const aiCalls = toArray(data?.ai_call_webhooks_call_results);
 
   // Opens the booking form with the lead's details already filled in
   const openBookingForm = () => {
@@ -870,12 +1245,6 @@ const SiteCard = ({ data, navigation }) => {
       sourceId: data?.mrreference?.id ?? null,
       sourceName: data?.mrreference?.mrf_name || '',
     });
-  };
-  const STATUS_META = {
-    '1': { text: 'Active', color: COLORS.green, bg: '#00C48C22', border: '#00C48C60' },
-    '2': { text: 'Inactive', color: COLORS.red, bg: '#FF6B6B22', border: '#FF6B6B60' },
-    '5': { text: 'Booking Done', color: '#9aa5b4', bg: '#6b778522', border: '#6b778560' },
-    '6': { text: 'Prospect', color: COLORS.gold, bg: '#f4c54222', border: '#f4c54260' },
   };
 
   const statusMeta = STATUS_META[String(data?.active)] || STATUS_META['2'];
@@ -910,12 +1279,6 @@ const SiteCard = ({ data, navigation }) => {
               <Icon name="edit" size={17} color={COLORS.accent} />
             </TouchableOpacity>
           )}
-          {/* <TouchableOpacity
-            onPress={() => navigation.navigate('MeetingsEdit', { id: data?.id })}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-          >
-            <Icon name="edit" size={17} color={COLORS.accent} />
-          </TouchableOpacity> */}
         </View>
       </View>
 
@@ -984,29 +1347,35 @@ const SiteCard = ({ data, navigation }) => {
         </View>
       </View>
 
-      {/* <View style={styles.cardFooter}>
-        <TouchableOpacity
-          style={styles.interactionBtn}
-          onPress={() => navigation.navigate('AllInteractionsScreen', { id: data?.id })}
-          activeOpacity={0.8}
-        >
-          <Icon name="forum" size={12} color={COLORS.accent} />
-          <Text style={styles.interactionBtnText}>View Interaction</Text>
-        </TouchableOpacity>
-        <Text style={styles.completed} numberOfLines={1}>
-          {data?.propertyfeedbacks?.map(x => x.propertycallstatus?.name).join(', ') || 'N/A'}
-        </Text>
-      </View> */}
+
       <View style={styles.cardFooter}>
+
+        {/* First row: All buttons */}
         <View style={styles.footerButtons}>
+
           <TouchableOpacity
             style={styles.interactionBtn}
-            onPress={() => navigation.navigate('AllInteractionsScreen', { id: data?.id })}
+            onPress={() =>
+              navigation.navigate('AllInteractionsScreen', { id: data?.id })
+            }
             activeOpacity={0.8}
           >
             <Icon name="forum" size={12} color={COLORS.accent} />
-            <Text style={styles.interactionBtnText}>View Interaction</Text>
+            <Text style={styles.interactionBtnText}>
+              View Interaction
+            </Text>
           </TouchableOpacity>
+
+          {aiCalls.length > 0 && (
+            <TouchableOpacity
+              style={styles.aiCallBtn}
+              onPress={() => onAICallPress && onAICallPress(data)}
+              activeOpacity={0.8}
+            >
+              <Icon name="auto-awesome" size={13} color={COLORS.gold} />
+              <Text style={styles.aiCallBtnText}>View AI Call</Text>
+            </TouchableOpacity>
+          )}
 
           {!isBookingDone && (
             <TouchableOpacity
@@ -1017,12 +1386,21 @@ const SiteCard = ({ data, navigation }) => {
               <Text style={styles.bookButtonText}>Book</Text>
             </TouchableOpacity>
           )}
+
         </View>
 
-        <Text style={styles.completed} numberOfLines={1}>
-          {data?.propertyfeedbacks?.map(x => x.propertycallstatus?.name).join(', ') || 'N/A'}
-        </Text>
+        {/* Second row: Call status aligned right */}
+        <View style={styles.completedRow}>
+          <Text style={styles.completed} numberOfLines={1}>
+            {data?.propertyfeedbacks
+              ?.map(x => x?.propertycallstatus?.name)
+              .filter(Boolean)
+              .join(', ') || 'N/A'}
+          </Text>
+        </View>
+
       </View>
+
     </View>
   );
 };
@@ -1053,6 +1431,15 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
   const [searchText, setSearchText] = useState('');
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showTopBtn, setShowTopBtn] = useState(false);
+
+  // ── AI call sheet ──
+  const [aiCallLead, setAiCallLead] = useState(null);
+  const [aiCallVisible, setAiCallVisible] = useState(false);
+
+  const openAICall = lead => {
+    setAiCallLead(lead);
+    setAiCallVisible(true);
+  };
 
   // ── Filters ──
   const [filters, setFilters] = useState(EMPTY_FILTERS);
@@ -1303,7 +1690,9 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
         ref={listRef}
         data={leads}
         keyExtractor={(item, i) => (item?.id != null ? `lead-${item.id}` : `lead-idx-${i}`)}
-        renderItem={({ item }) => <SiteCard data={item} navigation={navigation} />}
+        renderItem={({ item }) => (
+          <SiteCard data={item} navigation={navigation} onAICallPress={openAICall} />
+        )}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -1317,7 +1706,7 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
               <View style={styles.searchBox}>
                 <Icon name="search" size={16} color={COLORS.mutedText} />
                 <TextInput
-                  placeholder="Search name / phone / email..."
+                  placeholder="Search name/ phone / email..."
                   placeholderTextColor={COLORS.mutedText}
                   value={searchText}
                   onChangeText={setSearchText}
@@ -1447,14 +1836,16 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
                 />
                 <Text style={styles.checkboxLabel}>No Remarks</Text>
               </TouchableOpacity>
-              {/* Feedback section divider */}
 
-               {/* <View style={styles.sectionDividerRow}>
+              {/* Feedback filters (disabled for now). To enable, uncomment this block
+                  and the date pickers below, and keep the unused option lists above.
+
+              <View style={styles.sectionDividerRow}>
                 <Text style={styles.sectionDividerText}>FeedBack</Text>
                 <View style={styles.sectionDividerLine} />
-              </View> */}
+              </View>
 
-              {/* <DropdownField
+              <DropdownField
                 label="Call Status"
                 data={callStatusOptions}
                 placeholder="Select Status"
@@ -1508,22 +1899,6 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
                 </View>
               </View>
 
-              {showFromPicker && (
-                <DateTimePicker
-                  value={filters.fromDate ? new Date(filters.fromDate) : new Date()}
-                  mode="date"
-                  display="default"
-                  onChange={(e, d) => onDateChange(e, d, 'fromDate')}
-                />
-              )}
-              {showToPicker && (
-                <DateTimePicker
-                  value={filters.toDate ? new Date(filters.toDate) : new Date()}
-                  mode="date"
-                  display="default"
-                  onChange={(e, d) => onDateChange(e, d, 'toDate')}
-                />
-              )}
               {showSiteFromPicker && (
                 <DateTimePicker
                   value={
@@ -1547,10 +1922,35 @@ const Totalleadscreen1 = ({ setHideBottomNav }) => {
                   display="default"
                   onChange={(e, d) => onDateChange(e, d, 'siteVisitToDate')}
                 />
-              )} */}
+              )}
+              */}
+
+              {showFromPicker && (
+                <DateTimePicker
+                  value={filters.fromDate ? new Date(filters.fromDate) : new Date()}
+                  mode="date"
+                  display="default"
+                  onChange={(e, d) => onDateChange(e, d, 'fromDate')}
+                />
+              )}
+              {showToPicker && (
+                <DateTimePicker
+                  value={filters.toDate ? new Date(filters.toDate) : new Date()}
+                  mode="date"
+                  display="default"
+                  onChange={(e, d) => onDateChange(e, d, 'toDate')}
+                />
+              )}
             </>
           );
         }}
+      />
+
+      {/* ── AI Call details sheet ── */}
+      <AICallModal
+        visible={aiCallVisible}
+        lead={aiCallLead}
+        onClose={() => setAiCallVisible(false)}
       />
 
       {/* ── Custom Alert ── */}
@@ -1696,15 +2096,26 @@ const styles = StyleSheet.create({
   remarksCardText: { fontSize: 11, color: COLORS.white, lineHeight: 16 },
   readMore: { color: COLORS.accent, fontWeight: '600' },
   cardFooter: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    marginTop: 10, gap: 6,
+    flexDirection: 'column',
+    marginTop: 10,
+    gap: 8,
   },
   footerButtons: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 1,
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 6,
+    width: '100%',
+  },
+  completedRow: {
+    width: '100%',
+    alignItems: 'flex-end',
+  },
+
+  completed: {
+    color: COLORS.mutedText,
+    fontSize: 11,
+    textAlign: 'right',
   },
   bookButton: {
     flexDirection: 'row',
@@ -1906,6 +2317,88 @@ const styles = StyleSheet.create({
   },
   applyBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '600' },
 
+  // ── No Remarks checkbox ──
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 8,
+  },
+  checkboxLabel: { color: '#c3cbdb', fontSize: 13, fontWeight: '600' },
+
+  // ── AI Call ──
+  aiCallBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1,
+    backgroundColor: COLORS.goldDim, borderWidth: 1, borderColor: COLORS.goldBorder,
+    borderRadius: 20, paddingHorizontal: 12, paddingVertical: 5,
+  },
+  aiCallBtnText: { color: COLORS.gold, fontSize: 11, fontWeight: '600' },
+
+  aiOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  aiSheet: {
+    backgroundColor: COLORS.modalBg, borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    padding: 18, paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+    maxHeight: screenHeight * 0.85, width: '100%',
+  },
+  aiHandle: {
+    width: 38, height: 4, backgroundColor: '#b0bec5', borderRadius: 4,
+    alignSelf: 'center', marginBottom: 14,
+  },
+  aiModalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  aiModalTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  aiModalTitle: { color: '#d7dbe2', fontSize: 17, fontWeight: '700', flexShrink: 1 },
+  aiDivider: { height: 1, backgroundColor: 'rgba(255,255,255,0.08)', marginVertical: 12 },
+  aiEmpty: { color: COLORS.mutedText, textAlign: 'center', marginVertical: 32, fontSize: 13 },
+  aiScroll: { flexShrink: 1, width: '100%' },
+  aiBtnRow: { flexDirection: 'row', justifyContent: 'flex-end' },
+  aiCloseBtn: {
+    backgroundColor: '#2b3348', paddingHorizontal: 18, paddingVertical: 9,
+    borderRadius: 14, borderWidth: 1, borderColor: '#39415a',
+  },
+  aiCloseBtnText: { color: '#c3cbdb', fontWeight: '600', fontSize: 13 },
+
+  aiCard: {
+    backgroundColor: '#2b3348', borderRadius: 14, padding: 14, marginBottom: 12,
+    borderWidth: 1, borderColor: '#39415a',
+  },
+  aiCardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  aiTrigger: { color: '#fff', fontSize: 13, fontWeight: '700', flex: 1 },
+  aiBadge: { borderRadius: 20, paddingHorizontal: 10, paddingVertical: 3, borderWidth: 0.8 },
+  aiBadgeText: { fontSize: 10, fontWeight: '700' },
+  aiDate: { color: COLORS.mutedText, fontSize: 11, marginTop: 4 },
+  aiStatsRow: {
+    flexDirection: 'row', marginTop: 12, paddingVertical: 10,
+    borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#ffffff10',
+  },
+  aiStat: { flex: 1, alignItems: 'center' },
+  aiStatLabel: { color: COLORS.mutedText, fontSize: 9, fontWeight: '600', letterSpacing: 0.4 },
+  aiStatValue: { color: '#fff', fontSize: 12, fontWeight: '700', marginTop: 2 },
+  aiSectionTitle: {
+    color: COLORS.labelText, fontSize: 10, fontWeight: '700',
+    letterSpacing: 0.4, marginTop: 12, marginBottom: 4,
+  },
+  aiText: { color: '#c3cbdb', fontSize: 12, lineHeight: 18 },
+  aiRow: { flexDirection: 'row', marginTop: 6, gap: 8 },
+  aiRowLabel: { color: COLORS.mutedText, fontSize: 11, fontWeight: '600', width: 110 },
+  aiRowValue: { color: '#fff', fontSize: 11, flex: 1 },
+
+  audioWrap: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: COLORS.accentDim, borderWidth: 1, borderColor: COLORS.accentBorder,
+    borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8,
+  },
+  audioHidden: { width: 0, height: 0 },
+  audioPlayBtn: {
+    width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(0,207,255,0.15)', borderWidth: 1, borderColor: COLORS.accentBorder,
+  },
+  audioBarTouch: { height: 22, justifyContent: 'center' },
+  audioBarBg: { height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden' },
+  audioBarFill: { height: 4, backgroundColor: COLORS.accent },
+  audioTimeRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  audioTime: { color: COLORS.mutedText, fontSize: 10 },
+
   // ── Custom Alert ──
   alertOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 },
   alertBox: {
@@ -1922,12 +2415,4 @@ const styles = StyleSheet.create({
   alertBtnRow: { alignSelf: 'stretch', flexDirection: 'row', gap: 10, marginTop: 20 },
   alertBtn: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 14, alignItems: 'center', justifyContent: 'center', minHeight: 42 },
   alertBtnText: { fontSize: 13, fontWeight: '700' },
-  checkboxRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-    marginBottom: 8,
-  },
-  checkboxLabel: { color: '#c3cbdb', fontSize: 13, fontWeight: '600' },
 });

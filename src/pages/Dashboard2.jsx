@@ -2041,7 +2041,11 @@ function AgentCard() {
   const [range, setRange] = useState(null); // {from, to} for "Custom"
   const [pickerOpen, setPickerOpen] = useState(false);
   const [rmId, setRmId] = useState(isRm ? userInfo?.id : undefined); // RM: own id
-
+useEffect(() => {
+  if (isRm && userInfo?.id) {
+    setRmId(Number(userInfo.id));
+  }
+}, [isRm, userInfo?.id]);
   // RM list for the picker (same API as All Assigned Leads; the list of RMs
   // is returned for any range, "today" is the confirmed one)
   const {data: rmList} = useQuery({
@@ -2072,9 +2076,9 @@ function AgentCard() {
     }
   };
 
-  const {data, isLoading, isError, isPlaceholderData} = useQuery({
+  const {data, isLoading,isPending, isError, isPlaceholderData} = useQuery({
     queryKey: ['rmDetailGraph', rmId, period, range?.from, range?.to],
-    enabled: period !== 'Custom' || !!range,
+   enabled: !!rmId && (period !== 'Custom' || !!range), 
     queryFn: async () => {
       const params =
         period === 'Custom'
@@ -2085,7 +2089,7 @@ function AgentCard() {
     },
     placeholderData: keepPreviousData, // keep the old chart while the new one loads
   });
-
+const loading = isLoading || (isPending && !rmId);
   // Animate once per period/range, only when its data is on screen.
   const animKey = useRef('init');
   if (!isPlaceholderData && data) {
@@ -2105,7 +2109,7 @@ function AgentCard() {
   const total = Number(S?.total_leads ?? tConv + tActive + tInactive) || 0;
 
   const yMax = niceMax(Math.max(0, ...convArr, ...actArr, ...inactArr));
-  const empty = !isLoading && total === 0 && rows.length === 0;
+ const empty = !loading && total === 0 && rows.length === 0;
 
   const first = rows[0];
   const last = rows[rows.length - 1];
@@ -2123,7 +2127,7 @@ function AgentCard() {
   // selected RM's name: from the list first, then from the response
   const selected = rms.find(r => Number(r.rm_id) === Number(rmId));
   const name = cleanName(selected?.rm_name || data?.rm_name) || 'Select RM';
-  const show = v => (isLoading ? '…' : String(v));
+const show = v => (loading ? '…' : String(v));
 
   const groups = labels.map((label, i) => ({
     label,
