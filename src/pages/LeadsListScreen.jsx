@@ -20,6 +20,7 @@ import {
   Easing,
   PanResponder,
   DeviceEventEmitter,
+  RefreshControl,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Video from 'react-native-video';
@@ -1582,7 +1583,7 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [showTopBtn, setShowTopBtn] = useState(false);
   const [isTotalLeadsLoading, setIsTotalLeadsLoading] = useState(false);
-
+const [refreshing, setRefreshing] = useState(false);
   // ── AI call sheet (lead is kept after close so there is no empty flash while sliding out) ──
   const [aiCallLead, setAiCallLead] = useState(null);
   const [aiCallVisible, setAiCallVisible] = useState(false);
@@ -1725,6 +1726,7 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    refetch,
   } = useInfiniteQuery({
     queryKey: ['leads_infinite', appliedFilters, searchText],
     queryFn: async ({ pageParam = 1 }) => {
@@ -1872,7 +1874,16 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
   const first = rmHistoryData[0];
   const summaryLead = selectedLeadName || first?.propertylead?.name || 'N/A';
   const summaryProject = first?.propertylead?.propertyproject?.project_name || 'N/A';
-
+const onRefresh = async () => {
+  setRefreshing(true);
+  try {
+    await refetch();
+  } catch (e) {
+    // optional: surface an error
+  } finally {
+    setRefreshing(false);
+  }
+};
   return (
     <View style={styles.container}>
       {/* Same background as ChangeRM / Meeting / Dashboard screens */}
@@ -1889,14 +1900,14 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
       <View style={[styles.topBarContainer, { paddingTop: insets.top + verticalScale(10) }]}>
         <View style={styles.topBar}>
           <View style={styles.leftHeader}>
-            <TouchableOpacity
+            {/* <TouchableOpacity
               onPress={() => navigation.goBack()}
               style={styles.backBtn}
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Icon1 name="chevron-back" size={23} color="#fff" />
-            </TouchableOpacity>
+            </TouchableOpacity> */}
             <Icon name="list-alt" size={20} color="#ffffff" />
             <Text style={styles.screenTitle} numberOfLines={1}>
               Leads List
@@ -1987,9 +1998,9 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
                 <Text style={styles.countText}>
                   Showing {leads.length ? 1 : 0} to {leads.length} of {totalRecords} entries
                 </Text>
-                {isFetching && !isFetchingNextPage && !isLoading && (
+                {/* {isFetching && !isFetchingNextPage && !isLoading && (
                   <ActivityIndicator size="small" color="#fff" />
-                )}
+                )} */}
               </View>
             )}
 
@@ -2012,6 +2023,15 @@ const LeadsListScreen = ({ setHideBottomNav }) => {
             </View>
           ) : null
         }
+         refreshControl={
+    <RefreshControl
+      refreshing={refreshing}
+      onRefresh={onRefresh}
+     tintColor="#e3e5e4"
+            colors={['#000000']}
+            progressBackgroundColor="#ffffff"
+    />
+  }
       />
 
       {showTopBtn && (

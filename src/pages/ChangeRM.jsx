@@ -19,6 +19,7 @@ import {
   Easing,
   PanResponder,
   DeviceEventEmitter,
+  RefreshControl,
 } from 'react-native';
 import { ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -859,8 +860,9 @@ const ChangeRM = ({ setHideBottomNav }) => {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
-  const [isInitialLoading, setIsInitialLoading] = useState(false);
-
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [hasFetchedOnce, setHasFetchedOnce] = useState(false);
+const [refreshing, setRefreshing] = useState(false);
   const [filters, setFilters] = useState({
     company_id: null,
     rm_id: null,
@@ -967,6 +969,7 @@ const ChangeRM = ({ setHideBottomNav }) => {
       } finally {
         setIsInitialLoading(false);
         setIsFetchingMore(false);
+        setHasFetchedOnce(true);
       }
     },
     [searchText, filters],
@@ -1068,7 +1071,14 @@ const ChangeRM = ({ setHideBottomNav }) => {
     setAppliedFilters(cleared);
     setShowFilterModal(false);
   };
-
+const onRefresh = useCallback(async () => {
+  setRefreshing(true);
+  try {
+    await fetchLeads(1, true);
+  } finally {
+    setRefreshing(false);
+  }
+}, [fetchLeads]);
   const renderLeadCard = useCallback(
     ({ item }) => {
       const isChecked = selected.includes(item.id);
@@ -1218,14 +1228,14 @@ const ChangeRM = ({ setHideBottomNav }) => {
       >
         <View style={styles.topBar}>
           <View style={styles.leftHeader}>
-            <TouchableOpacity
+            {/* <TouchableOpacity
               onPress={() => navigation.goBack()}
               style={styles.backBtn}
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Icon1 name="chevron-back" size={23} color="#fff" />
-            </TouchableOpacity>
+            </TouchableOpacity> */}
             <MaterialCommunityIcons
               name="account-switch"
               size={20}
@@ -1318,11 +1328,20 @@ const ChangeRM = ({ setHideBottomNav }) => {
               </View>
             )}
 
-            {!isInitialLoading && leads.length === 0 && (
+            {!isInitialLoading && hasFetchedOnce && leads.length === 0 && (
               <Text style={styles.centeredText}>No leads found</Text>
             )}
           </>
         }
+          refreshControl={
+    <RefreshControl
+      refreshing={refreshing}
+      onRefresh={onRefresh}
+       tintColor="#e3e5e4"
+            colors={['#000000']}
+            progressBackgroundColor="#ffffff"
+    />
+  }
       />
 
       {/* ── Change RM Modal ── */}
@@ -1512,7 +1531,7 @@ const styles = StyleSheet.create({
   centeredText: { color: COLORS.white, textAlign: 'center', marginTop: 24, fontSize: 14, opacity: 0.7 },
   initialLoader: { paddingVertical: 32, alignItems: 'center' },
   footerLoader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 16 },
-  footerText: { color: COLORS.accent, fontSize: 12 },
+  footerText: { color: COLORS.white, fontSize: 12 },
   footerEndText: { color: COLORS.mutedText, fontSize: 12 },
 
   /* ── Header pill (same as Missed Followups) ── */

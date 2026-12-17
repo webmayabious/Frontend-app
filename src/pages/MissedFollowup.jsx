@@ -19,6 +19,7 @@ import {
   Modal,
   PanResponder,
   Easing,
+  RefreshControl,
 } from 'react-native';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import api from '../api/AxiosInstance';
@@ -933,6 +934,7 @@ const MissedFollowup = () => {
   const [showRemarks, setShowRemarks] = useState(false);
   const [remarksText, setRemarksText] = useState('');
   const [showFilterModal, setShowFilterModal] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [filters, setFilters] = useState({
     company_id: null,
     rm_id: null,
@@ -944,7 +946,7 @@ const MissedFollowup = () => {
     lead_source: null,
   });
   const [appliedFilters, setAppliedFilters] = useState();
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
+  const { data, isLoading, fetchNextPage,refetch, hasNextPage, isFetchingNextPage } =
     useInfiniteQuery({
       queryKey: ['MissedFollowups', appliedFilters],
       queryFn: async ({ pageParam = 1 }) => {
@@ -972,7 +974,14 @@ const MissedFollowup = () => {
     });
 
   const leads = data?.pages?.flatMap(page => page.data) || [];
-
+const onRefresh = async () => {
+  setRefreshing(true);
+  try {
+    await refetch();
+  } finally {
+    setRefreshing(false);
+  }
+};
   const uniqueLeadsMap = new Map();
   leads.forEach(item => {
     if (item?.id != null) {
@@ -1168,6 +1177,15 @@ const MissedFollowup = () => {
             }
           }}
           scrollEventThrottle={400}
+          refreshControl={
+                       <RefreshControl
+                         refreshing={refreshing}
+                         onRefresh={onRefresh}
+                          tintColor="#e3e5e4"
+                               colors={['#000000']}
+                               progressBackgroundColor="#ffffff"
+                       />
+                     }
         >
           {/* SEARCH */}
           <View style={styles.searchContainer}>

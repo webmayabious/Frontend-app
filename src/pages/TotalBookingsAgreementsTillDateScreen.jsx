@@ -20,6 +20,7 @@ import {
   Modal,
   PanResponder,
   Easing,
+  RefreshControl,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import Icon1 from 'react-native-vector-icons/Ionicons';
@@ -909,7 +910,7 @@ const TotalBookingsAgreementsTillDateScreen = () => {
   const insets = useSafeAreaInsets();
   const [searchText, setSearchText] = useState('');
   const [showFilterModal, setShowFilterModal] = useState(false);
-
+const [refreshing, setRefreshing] = useState(false);
   const [filters, setFilters] = useState({
     company_id: null,
     rm: null,
@@ -929,7 +930,7 @@ const TotalBookingsAgreementsTillDateScreen = () => {
   const [appliedFilters, setAppliedFilters] = useState();
 
   /* ================= API ================= */
-  const { data: Lead, isLoading } = useQuery({
+  const { data: Lead, isLoading,refetch } = useQuery({
     queryKey: ['totalBookingAndAgreementTillDate', appliedFilters],
     queryFn: async () => {
       // Sudhu "Apply" kora filter use hobe (unapplied edit nay)
@@ -957,7 +958,14 @@ const TotalBookingsAgreementsTillDateScreen = () => {
       return res?.data?.data?.Bookings || [];
     },
   });
-
+const onRefresh = async () => {
+  setRefreshing(true);
+  try {
+    await refetch();
+  } finally {
+    setRefreshing(false);
+  }
+};
   const filteredfollowUps = (Lead || [])?.filter(item => {
     const name = item?.name?.toLowerCase() || '';
     const phone = item?.mobile || '';
@@ -1106,6 +1114,15 @@ const TotalBookingsAgreementsTillDateScreen = () => {
             setShowTopBtn(y > 200);
           }}
           scrollEventThrottle={16}
+             refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                 tintColor="#e3e5e4"
+                      colors={['#000000']}
+                      progressBackgroundColor="#ffffff"
+              />
+            }
         >
           {/* SEARCH */}
           <View style={styles.searchContainer}>

@@ -23,6 +23,7 @@ import {
   PanResponder,
   DeviceEventEmitter,
   PermissionsAndroid,
+  RefreshControl,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -1038,7 +1039,7 @@ const AssignRM = ({ setHideBottomNav }) => {
     project: null,
     location: null,
   });
-
+const [refreshing, setRefreshing] = useState(false);
   const uploadAnim = useRef(new Animated.Value(screenHeight)).current;
 
   const userRole = useSelector(state => state.userRole);
@@ -1385,7 +1386,14 @@ const AssignRM = ({ setHideBottomNav }) => {
       fetchNextPage();
     }
   };
-
+const onRefresh = async () => {
+  setRefreshing(true);
+  try {
+    await rmrefetch({ refetchPage: (page, index) => index === 0 });
+  } finally {
+    setRefreshing(false);
+  }
+};
   // ─── RENDER: Lead Card ──────────────────────────────────────────────────
 
   const renderLeadCard = ({ item }) => {
@@ -1484,14 +1492,14 @@ const AssignRM = ({ setHideBottomNav }) => {
         >
           <View style={styles.topBar}>
             <View style={styles.leftHeader}>
-              <TouchableOpacity
+              {/* <TouchableOpacity
                 onPress={() => navigation.goBack()}
                 style={styles.backBtn}
                 activeOpacity={0.7}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 <Icon1 name="chevron-back" size={23} color="#fff" />
-              </TouchableOpacity>
+              </TouchableOpacity> */}
               <MaterialCommunityIcons
                 name="account-details"
                 size={20}
@@ -1616,6 +1624,15 @@ const AssignRM = ({ setHideBottomNav }) => {
               <Text style={styles.endOfListText}>— You've reached the end —</Text>
             ) : null
           }
+                    refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                 tintColor="#e3e5e4"
+                      colors={['#000000']}
+                      progressBackgroundColor="#ffffff"
+              />
+            }
         />
 
         {/* ── Assign RM Modal ── */}
@@ -1926,7 +1943,7 @@ const styles = StyleSheet.create({
   endOfListText: { color: COLORS.mutedText, textAlign: 'center', marginVertical: 16, fontSize: 12, opacity: 0.7 },
   initialLoader: { paddingVertical: 32, alignItems: 'center' },
   footerLoader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 16 },
-  footerText: { color: COLORS.accent, fontSize: 12 },
+  footerText: { color: COLORS.white, fontSize: 12 },
 
   /* ── Header pill (same as ChangeRM) ── */
   topBarContainer: {

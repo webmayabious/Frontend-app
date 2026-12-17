@@ -1,15 +1,3 @@
-/**
- * NotificationScreen.js
- *
- * Design = first Notification page (header pill, left-border cards, round
- * checkboxes, blue filter pill, bottom-sheet filter).
- * Header pill is now the same as ChangeRM / Leads List / Assign RM.
- * Logic / API calls are unchanged:
- *  - Quick filter dropdown shows unread counts from Redux `unreadCounts`.
- *  - Advanced filter (From/To date, User, Status) opens as a bottom sheet.
- *  - After read / unread / delete, `syncBadge()` refreshes counts + iOS badge.
- */
-
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   View,
@@ -1174,7 +1162,7 @@ const NotificationScreen = ({ setHideBottomNav, navigation }) => {
         <View style={[styles.topBarContainer, { paddingTop: insets.top + verticalScale(10) }]}>
           <View style={styles.topBar}>
             <View style={styles.leftHeader}>
-              {navigation?.goBack && (
+              {/* {navigation?.goBack && (
                 <TouchableOpacity
                   onPress={() => navigation.goBack()}
                   style={styles.backBtn}
@@ -1188,7 +1176,7 @@ const NotificationScreen = ({ setHideBottomNav, navigation }) => {
                     // style={styles.backIcon}
                   />
                 </TouchableOpacity>
-              )}
+              )} */}
               <Icon name="notifications-outline" size={20} color="#ffffff" />
               <Text style={styles.screenTitle} numberOfLines={1}>
                 Notification

@@ -22,6 +22,7 @@ import {
   Modal,
   PanResponder,
   ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useNavigation } from '@react-navigation/native';
@@ -974,7 +975,7 @@ const FollowUpsScreen = () => {
   const [remarksText, setRemarksText] = useState('');
   const [searchText, setSearchText] = useState('');
   const [showFilterModal, setShowFilterModal] = useState(false);
-
+const [refreshing, setRefreshing] = useState(false);
   const [filters, setFilters] = useState({
     company_id: null,
     rm_id: null,
@@ -990,7 +991,7 @@ const FollowUpsScreen = () => {
   const [appliedFilters, setAppliedFilters] = useState();
 
   /* ================= API CALL (Real server-side pagination) ================= */
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading ,refetch} =
     useInfiniteQuery({
       queryKey: ['TodaysFollowUpsandMeetings', appliedFilters],
       queryFn: async ({ pageParam = 1 }) => {
@@ -1144,7 +1145,14 @@ const FollowUpsScreen = () => {
   const scrollToTop = () => {
     scrollRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
-
+const onRefresh = async () => {
+  setRefreshing(true);
+  try {
+    await refetch();
+  } finally {
+    setRefreshing(false);
+  }
+};
   return (
     <View style={styles.container}>
       <ScreenBackground />
@@ -1234,6 +1242,15 @@ const FollowUpsScreen = () => {
                 <Text style={styles.empty}>No data found</Text>
               </View>
             }
+             refreshControl={
+                          <RefreshControl
+                            refreshing={refreshing}
+                            onRefresh={onRefresh}
+                             tintColor="#e3e5e4"
+                                  colors={['#000000']}
+                                  progressBackgroundColor="#ffffff"
+                          />
+                        }
             ListFooterComponent={
               isFetchingNextPage ? (
                 <View style={{ paddingVertical: 15 }}>

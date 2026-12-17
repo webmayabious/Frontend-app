@@ -7,7 +7,7 @@
 //  - date picker no longer shifts the day (timezone bug)
 // New: every card has a "Book" button that opens BookingFormScreen
 //  with the lead's details already filled in.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -28,6 +28,7 @@ import {
   Modal,
   PanResponder,
   ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useNavigation } from '@react-navigation/native';
@@ -947,7 +948,7 @@ const SiteVisitsScreen = ({ route }) => {
   // sent by the dashboard View button
   const { range, period, from, to } = route?.params || {};
   const [initFrom, initTo] = rangeToDates(range, from, to);
-
+const [refreshing, setRefreshing] = useState(false);
   const initialFilters = {
     ...EMPTY_FILTERS,
     siteVisitFromDate: initFrom,
@@ -1021,7 +1022,14 @@ const SiteVisitsScreen = ({ route }) => {
       setIsFetchingMore(false);
     }
   };
-
+const onRefresh = useCallback(async () => {
+  setRefreshing(true);
+  try {
+    await fetchSiteVisits(1, true);
+  } finally {
+    setRefreshing(false);
+  }
+}, [fetchSiteVisits]);
   // Initial load & filter change
   const [isLoading, setIsLoading] = useState(false);
   useEffect(() => {
@@ -1185,6 +1193,15 @@ const SiteVisitsScreen = ({ route }) => {
             }
           }}
           scrollEventThrottle={16}
+                    refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                 tintColor="#e3e5e4"
+                      colors={['#000000']}
+                      progressBackgroundColor="#ffffff"
+              />
+            }
         >
           {/* SEARCH */}
           <View style={styles.searchContainer}>
